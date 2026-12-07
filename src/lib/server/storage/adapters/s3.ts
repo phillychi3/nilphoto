@@ -8,6 +8,7 @@ import {
 } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import type {
+	DirectUpload,
 	StorageAdapter,
 	StorageObject,
 	S3Config,
@@ -29,6 +30,8 @@ export class S3Adapter implements StorageAdapter {
 		this.client = new S3Client({
 			region: config.region || 'auto',
 			endpoint: config.endpoint,
+			// 預簽名時還沒有檔案內容，避免 SDK 加入空內容的校驗碼。
+			requestChecksumCalculation: 'WHEN_REQUIRED',
 			credentials: {
 				accessKeyId: config.accessKeyId,
 				secretAccessKey: config.secretAccessKey
@@ -38,6 +41,28 @@ export class S3Adapter implements StorageAdapter {
 		});
 		this.bucket = config.bucket;
 		this.publicUrl = config.publicUrl;
+	}
+
+	async createUploadUrl(
+		key: string,
+		{ contentType }: { contentType: string }
+	): Promise<DirectUpload> {
+		const expiresIn = 600;
+		const command = new PutObjectCommand({
+			Bucket: this.bucket,
+			Key: key,
+			ContentType: contentType
+		});
+		const url = await getSignedUrl(this.client, command, {
+			expiresIn,
+			signableHeaders: new Set(['content-type'])
+		});
+		return {
+			url,
+			method: 'PUT',
+			headers: { 'Content-Type': contentType },
+			expiresAt: new Date(Date.now() + expiresIn * 1000).toISOString()
+		};
 	}
 
 	async upload(key: string, data: Buffer, options?: UploadOptions): Promise<UploadResult> {

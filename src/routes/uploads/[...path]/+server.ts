@@ -6,6 +6,7 @@ import { db } from '#lib/server/db/index.js';
 import { photos } from '#lib/server/db/schema.js';
 import { getStorage, getStorageForPhoto } from '#lib/server/storage/index.js';
 import { getOrFetch } from '#lib/server/storage/cache.js';
+import { bufferToStream } from '#lib/server/storage/stream.js';
 import { eq, or } from 'drizzle-orm';
 
 const MIME_TYPES: Record<string, string> = {
@@ -44,7 +45,7 @@ export const GET: RequestHandler = async ({ params, request }) => {
 	try {
 		const data = await readFile(fullPath);
 
-		return new Response(new Uint8Array(data), {
+		return new Response(bufferToStream(data), {
 			headers: {
 				...headers,
 				'Content-Type': contentType,
@@ -69,7 +70,7 @@ export const GET: RequestHandler = async ({ params, request }) => {
 			return storage.download(filePath);
 		});
 
-		return new Response(new Uint8Array(data), {
+		return new Response(bufferToStream(data), {
 			headers: {
 				...headers,
 				'Content-Type': contentType,

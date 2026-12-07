@@ -1,5 +1,6 @@
 import { googleErrorMessage, requestGoogleTokens } from '../gdrive-oauth';
 import type {
+	DirectUpload,
 	GoogleDriveConfig,
 	StorageAdapter,
 	StorageObject,
@@ -249,12 +250,38 @@ export class GoogleDriveAdapter implements StorageAdapter {
 		return { key, url: await this.getUrl(key), size: data.length };
 	}
 
+	async createUploadUrl(
+		key: string,
+		{ contentType, size, origin }: { contentType: string; size: number; origin: string }
+	): Promise<DirectUpload> {
+		const parts = key.split('/');
+		const name = parts.pop()!;
+		const parentId = await this.resolveFolder(parts, true);
+		if (!parentId) throw new Error('找不到 Google Drive 目標資料夾');
+
+		const session = await this.startUpload(
+			name,
+			parentId,
+			size,
+			{ contentType },
+			undefined,
+			origin
+		);
+		return {
+			url: session.href,
+			method: 'PUT',
+			headers: { 'Content-Type': contentType },
+			expiresAt: new Date(Date.now() + 86_400_000).toISOString()
+		};
+	}
+
 	private async startUpload(
 		name: string,
 		parentId: string,
 		size: number,
 		options?: UploadOptions,
-		id?: string
+		id?: string,
+		origin?: string
 	): Promise<URL> {
 		const url = new URL(id ? uploadUrl + '/' + encodeURIComponent(id) : uploadUrl);
 		url.searchParams.set('uploadType', 'resumable');
@@ -264,7 +291,8 @@ export class GoogleDriveAdapter implements StorageAdapter {
 			headers: {
 				'Content-Type': 'application/json; charset=UTF-8',
 				'X-Upload-Content-Type': options?.contentType || 'application/octet-stream',
-				'X-Upload-Content-Length': String(size)
+				'X-Upload-Content-Length': String(size),
+				...(origin ? { Origin: origin } : {})
 			},
 			body: JSON.stringify({
 				...(id ? {} : { name, parents: [parentId] }),

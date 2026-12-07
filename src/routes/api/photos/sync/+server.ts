@@ -22,6 +22,9 @@ const IMAGE_EXTENSIONS = new Set([
 ]);
 
 function isImageKey(key: string): boolean {
+	if (['thumbnails/', 'backups/', '_test_connection_'].some((prefix) => key.startsWith(prefix))) {
+		return false;
+	}
 	const ext = key.split('.').pop()?.toLowerCase();
 	return ext ? IMAGE_EXTENSIONS.has(ext) : false;
 }
@@ -32,10 +35,27 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 	}
 
 	const body = await request.json().catch(() => ({}));
-	const { storageConfigId, prefix = 'photos/' } = body as {
+	const {
+		storageConfigId,
+		prefix: rawPrefix,
+		limit: rawLimit,
+		exclude: rawExclude
+	} = (body ?? {}) as {
 		storageConfigId?: string;
-		prefix?: string;
+		prefix?: unknown;
+		limit?: unknown;
+		exclude?: unknown;
 	};
+	// 前幾批已失敗的檔案，避免每一批都重試同一批壞檔
+	const excluded = new Set(
+		Array.isArray(rawExclude) ? rawExclude.filter((key) => typeof key === 'string') : []
+	);
+	const folder = typeof rawPrefix === 'string' ? rawPrefix.trim().replace(/^\/+/, '') : '';
+	const prefix = folder && !folder.endsWith('/') ? `${folder}/` : folder;
+	const limit =
+		typeof rawLimit === 'number' && Number.isFinite(rawLimit)
+			? Math.min(50, Math.max(1, Math.trunc(rawLimit)))
+			: 10;
 
 	try {
 		const config = storageConfigId
@@ -57,20 +77,36 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		const allObjects = await storage.listObjects(prefix);
 		const imageObjects = allObjects.filter((obj) => isImageKey(obj.key));
 
-		const existingRows = await db.select({ storagePath: photos.storagePath }).from(photos);
-		const existingPaths = new Set(existingRows.map((r) => r.storagePath));
+		const existingRows = await db
+			.select({
+				storagePath: photos.storagePath,
+				thumbnailPath: photos.thumbnailPath,
+				videoPreviewPath: photos.videoPreviewPath
+			})
+			.from(photos);
+		const existingPaths = new Set(
+			existingRows.flatMap(({ storagePath, thumbnailPath, videoPreviewPath }) => [
+				storagePath,
+				thumbnailPath,
+				videoPreviewPath
+			])
+		);
 
-		const newObjects = imageObjects.filter((obj) => !existingPaths.has(obj.key));
+		const unsynced = imageObjects.filter((obj) => !existingPaths.has(obj.key));
+		const newObjects = unsynced.filter((obj) => !excluded.has(obj.key));
 
 		const results = {
 			total: imageObjects.length,
-			alreadySynced: imageObjects.length - newObjects.length,
+			alreadySynced: imageObjects.length - unsynced.length,
 			added: 0,
+			// 本批處理後還沒嘗試過的張數（失敗的會由前端排除，不再計入）
+			remaining: newObjects.length,
 			errors: 0,
-			errorDetails: [] as string[]
+			errorDetails: [] as string[],
+			failedKeys: [] as string[]
 		};
 
-		for (const obj of newObjects) {
+		for (const obj of newObjects.slice(0, limit)) {
 			try {
 				const buffer = await storage.download(obj.key);
 				const { metadata, thumbnail, exif } = await processImage(buffer);
@@ -128,7 +164,9 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			} catch (err) {
 				results.errors++;
 				results.errorDetails.push(`${obj.key}: ${(err as Error).message}`);
+				results.failedKeys.push(obj.key);
 			}
+			results.remaining--;
 		}
 
 		return Response.json({ success: true, results });

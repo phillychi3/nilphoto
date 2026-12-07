@@ -13,6 +13,13 @@ export interface UploadResult {
 	size: number;
 }
 
+export interface DirectUpload {
+	url: string;
+	method: 'PUT';
+	headers: Record<string, string>;
+	expiresAt: string;
+}
+
 export interface UrlOptions {
 	/** Signed URL 過期時間 (秒) */
 	expiresIn?: number;
@@ -31,6 +38,11 @@ export interface StorageObject {
  * 儲存服務統一介面
  */
 export interface StorageAdapter {
+	createUploadUrl?(
+		key: string,
+		options: { contentType: string; size: number; origin: string }
+	): Promise<DirectUpload>;
+
 	/** 上傳檔案 */
 	upload(key: string, data: Buffer, options?: UploadOptions): Promise<UploadResult>;
 

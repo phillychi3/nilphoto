@@ -3,6 +3,7 @@ import { db } from '#lib/server/db/index.js';
 import { photos } from '#lib/server/db/schema.js';
 import { eq } from 'drizzle-orm';
 import { getStorageForPhoto, getContentType } from '#lib/server/storage/index.js';
+import { bufferToStream } from '#lib/server/storage/stream.js';
 
 export const GET: RequestHandler = async ({ params, locals }) => {
 	const photo = await db.query.photos.findFirst({
@@ -33,7 +34,7 @@ export const GET: RequestHandler = async ({ params, locals }) => {
 	const contentType = getContentType(photo.originalFilename);
 	const filename = encodeURIComponent(photo.originalFilename);
 
-	return new Response(new Uint8Array(buffer), {
+	return new Response(bufferToStream(buffer), {
 		headers: {
 			'Content-Type': contentType,
 			'Content-Disposition': `attachment; filename*=UTF-8''${filename}`,

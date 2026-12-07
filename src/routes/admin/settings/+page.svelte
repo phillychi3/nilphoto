@@ -56,7 +56,7 @@
 	let deleteError = $state('');
 	let showCreate = $state(false);
 	let testing = $state<string | null>(null);
-	let testResult = $state<{ success: boolean; message: string } | null>(null);
+	let testResult = $state<{ configId: string; success: boolean; message: string } | null>(null);
 
 	let formProvider = $state<EditableProvider>('s3');
 	let formName = $state('');
@@ -79,12 +79,16 @@
 		total: number;
 		alreadySynced: number;
 		added: number;
+		remaining: number;
 		errors: number;
 		errorDetails: string[];
 	}
 
 	let syncing = $state<string | null>(null);
 	let syncResult = $state<{ configId: string; result: SyncResult } | null>(null);
+	let showSync = $state(false);
+	let syncConfigId = $state('');
+	let syncPrefix = $state('');
 
 	// Edit state
 	let showEdit = $state(false);
@@ -259,11 +263,12 @@
 			});
 			const data = await res.json();
 			testResult = {
+				configId,
 				success: res.ok,
 				message: data.message || data.error || '未知結果'
 			};
 		} catch {
-			testResult = { success: false, message: '測試失敗' };
+			testResult = { configId, success: false, message: '測試失敗' };
 		} finally {
 			testing = null;
 		}
@@ -318,43 +323,59 @@
 		}
 	}
 
-	async function syncStorage(configId: string) {
+	function openSync(configId: string) {
+		syncConfigId = configId;
+		syncPrefix = '';
+		showSync = true;
+	}
+
+	async function syncStorage(configId: string, prefix: string) {
+		showSync = false;
 		syncing = configId;
 		syncResult = null;
+		const result: SyncResult = {
+			total: 0,
+			alreadySynced: 0,
+			added: 0,
+			remaining: 0,
+			errors: 0,
+			errorDetails: []
+		};
+
+		const failedKeys: string[] = [];
 
 		try {
-			const res = await fetch('/api/photos/sync', {
-				method: 'POST',
-				headers: { 'Content-Type': 'application/json' },
-				body: JSON.stringify({ storageConfigId: configId })
-			});
-			const data = await res.json();
-			if (res.ok) {
-				syncResult = { configId, result: data.results };
-			} else {
-				syncResult = {
-					configId,
-					result: {
-						total: 0,
-						alreadySynced: 0,
-						added: 0,
-						errors: 1,
-						errorDetails: [data.error || '同步失敗']
-					}
-				};
+			while (true) {
+				const res = await fetch('/api/photos/sync', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json' },
+					body: JSON.stringify({ storageConfigId: configId, prefix, exclude: failedKeys })
+				});
+				const data = await res.json().catch(() => null);
+				if (!res.ok || !data?.results) {
+					result.errors++;
+					result.errorDetails.push(data?.error || '同步失敗');
+					break;
+				}
+				const batch: SyncResult & { failedKeys?: string[] } = data.results;
+				failedKeys.push(...(batch.failedKeys ?? []));
+				if (syncResult === null) {
+					result.total = batch.total;
+					result.alreadySynced = batch.alreadySynced;
+				}
+				result.added += batch.added;
+				result.remaining = batch.remaining;
+				result.errors += batch.errors;
+				result.errorDetails.push(...batch.errorDetails);
+				syncResult = { configId, result: { ...result, errorDetails: [...result.errorDetails] } };
+				// 失敗的檔案下一批會被排除，所以只要這批有處理到檔案就繼續
+				if (batch.remaining === 0 || batch.added + batch.errors === 0) break;
 			}
 		} catch {
-			syncResult = {
-				configId,
-				result: {
-					total: 0,
-					alreadySynced: 0,
-					added: 0,
-					errors: 1,
-					errorDetails: ['連線失敗']
-				}
-			};
+			result.errors++;
+			result.errorDetails.push('連線失敗');
 		} finally {
+			syncResult = { configId, result };
 			syncing = null;
 		}
 	}
@@ -695,7 +716,7 @@
 							</p>
 						</div>
 						<div class="flex flex-wrap items-center justify-end gap-2">
-							{#if testResult && testing === null}
+							{#if testResult?.configId === config.id && testing === null}
 								<span class="text-xs {testResult.success ? 'text-green-500' : 'text-destructive'}">
 									{testResult.message}
 								</span>
@@ -724,10 +745,10 @@
 							<Button
 								variant="outline"
 								size="sm"
-								onclick={() => syncStorage(config.id)}
+								onclick={() => openSync(config.id)}
 								disabled={syncing !== null || testing !== null}
 							>
-								{syncing === config.id ? '同步中...' : '同步到資料庫'}
+								{syncing === config.id ? '同步中…' : '同步到資料庫'}
 							</Button>
 							{#if !config.isDefault}
 								<Button variant="ghost" size="sm" onclick={() => setDefault(config.id)}>
@@ -744,7 +765,15 @@
 							</Button>
 						</div>
 					</div>
-					{#if syncResult && syncResult.configId === config.id}
+					{#if syncing === config.id}
+						<p class="border-t px-4 py-3 text-sm text-muted-foreground" role="status">
+							{#if syncResult?.configId === config.id}
+								已新增 {syncResult.result.added} 張，剩餘 {syncResult.result.remaining} 張
+							{:else}
+								正在掃描儲存空間…
+							{/if}
+						</p>
+					{:else if syncResult?.configId === config.id}
 						<div class="border-t px-4 py-3 text-sm">
 							{#if syncResult.result.errors > 0 && syncResult.result.added === 0 && syncResult.result.total === 0}
 								<p class="text-destructive">{syncResult.result.errorDetails[0]}</p>
@@ -761,6 +790,9 @@
 									<span class="text-green-600"
 										>新增 <strong>{syncResult.result.added}</strong> 張</span
 									>
+									{#if syncResult.result.remaining > 0}
+										<span>剩餘 <strong>{syncResult.result.remaining}</strong> 張</span>
+									{/if}
 									{#if syncResult.result.errors > 0}
 										<span class="text-destructive"
 											>失敗 <strong>{syncResult.result.errors}</strong> 張</span
@@ -785,6 +817,30 @@
 		</div>
 	{/if}
 </div>
+
+<Dialog.Root bind:open={showSync}>
+	<Dialog.Content class="max-w-sm">
+		<Dialog.Header>
+			<Dialog.Title>同步到資料庫</Dialog.Title>
+			<Dialog.Description>留空會掃描整個儲存空間；例如 <code>photos/</code></Dialog.Description>
+		</Dialog.Header>
+		<form
+			class="space-y-4"
+			onsubmit={(event) => {
+				event.preventDefault();
+				void syncStorage(syncConfigId, syncPrefix);
+			}}
+		>
+			<div class="space-y-2">
+				<Label for="sync-prefix">資料夾路徑（選填）</Label>
+				<Input id="sync-prefix" bind:value={syncPrefix} placeholder="photos/" />
+			</div>
+			<Dialog.Footer>
+				<Button type="submit">開始同步</Button>
+			</Dialog.Footer>
+		</form>
+	</Dialog.Content>
+</Dialog.Root>
 
 <Dialog.Root bind:open={showEdit}>
 	<Dialog.Content class="max-w-lg">

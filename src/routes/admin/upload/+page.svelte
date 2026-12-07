@@ -4,6 +4,7 @@
 	import { Button } from '#lib/components/ui/button/index.js';
 	import { Input } from '#lib/components/ui/input/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
+	import type { DirectUpload } from '#lib/server/storage/types.js';
 
 	interface Album {
 		id: string;
@@ -130,33 +131,93 @@
 		uploadItems = uploadItems.filter((_, i) => i !== index);
 	}
 
+	async function postUploadJson(path: string, body: object) {
+		const res = await fetch(path, {
+			method: 'POST',
+			headers: { 'Content-Type': 'application/json' },
+			body: JSON.stringify(body)
+		}).catch(() => {
+			throw new Error('上傳失敗');
+		});
+		const data = await res.json().catch(() => null);
+		if (!res.ok || !data) throw new Error(data?.error || '上傳失敗');
+		return data;
+	}
+
+	function putFile(file: File, upload: DirectUpload, onProgress: (progress: number) => void) {
+		return new Promise<void>((resolve, reject) => {
+			const xhr = new XMLHttpRequest();
+			xhr.upload.onprogress = ({ lengthComputable, loaded, total }) => {
+				if (lengthComputable && total > 0)
+					onProgress(Math.min(90, Math.round((loaded / total) * 90)));
+			};
+			const fail = () => {
+				reject(
+					new Error(
+						xhr.status === 0
+							? '直接上傳到儲存服務失敗，請確認儲存服務的 CORS 設定'
+							: `直接上傳到儲存服務失敗（HTTP ${xhr.status}）`
+					)
+				);
+			};
+			xhr.onerror = xhr.onabort = xhr.ontimeout = fail;
+			xhr.onload = () => {
+				if (xhr.status >= 200 && xhr.status < 300) resolve();
+				else fail();
+			};
+			xhr.open(upload.method, upload.url);
+			for (const [name, value] of Object.entries(upload.headers)) xhr.setRequestHeader(name, value);
+			xhr.send(file);
+		});
+	}
+
 	async function uploadFile(index: number, storageConfigId: string) {
 		const item = uploadItems[index];
 		uploadItems[index] = { ...item, status: 'uploading', progress: 0 };
 
 		try {
-			const formData = new FormData();
-			formData.append('file', item.file);
-			if (selectedAlbumId) {
-				formData.append('albumId', selectedAlbumId);
-			}
-			if (storageConfigId) {
-				formData.append('storageConfigId', storageConfigId);
-			}
-
-			const res = await fetch('/api/photos/upload', {
-				method: 'POST',
-				body: formData
+			const albumId = selectedAlbumId || undefined;
+			const metadata = { filename: item.file.name, contentType: item.file.type, albumId };
+			const target:
+				| { mode: 'legacy' }
+				| {
+						mode: 'direct';
+						key: string;
+						storageConfigId: string;
+						upload: DirectUpload;
+				  } = await postUploadJson('/api/photos/upload/init', {
+				...metadata,
+				size: item.file.size,
+				storageConfigId: storageConfigId || undefined
 			});
 
-			if (!res.ok) {
-				const data = await res.json();
-				uploadItems[index] = { ...uploadItems[index], status: 'error', error: data.error };
+			if (target.mode === 'legacy') {
+				const formData = new FormData();
+				formData.append('file', item.file);
+				if (albumId) formData.append('albumId', albumId);
+				if (storageConfigId) formData.append('storageConfigId', storageConfigId);
+				const res = await fetch('/api/photos/upload', { method: 'POST', body: formData });
+				if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || '上傳失敗');
 			} else {
-				uploadItems[index] = { ...uploadItems[index], status: 'done', progress: 100 };
+				await putFile(
+					item.file,
+					target.upload,
+					(progress) => (uploadItems[index].progress = progress)
+				);
+				uploadItems[index].progress = 90;
+				await postUploadJson('/api/photos/upload/complete', {
+					...metadata,
+					key: target.key,
+					storageConfigId: target.storageConfigId
+				});
 			}
-		} catch {
-			uploadItems[index] = { ...uploadItems[index], status: 'error', error: '上傳失敗' };
+			uploadItems[index] = { ...uploadItems[index], status: 'done', progress: 100 };
+		} catch (error) {
+			uploadItems[index] = {
+				...uploadItems[index],
+				status: 'error',
+				error: error instanceof Error && !(error instanceof TypeError) ? error.message : '上傳失敗'
+			};
 		}
 	}
 
@@ -317,10 +378,15 @@
 						/>
 
 						{#if item.status === 'uploading'}
-							<div class="absolute inset-0 flex items-center justify-center bg-black/50">
+							<div
+								class="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-black/50"
+							>
 								<div
 									class="h-8 w-8 animate-spin rounded-full border-2 border-white/30 border-t-white"
 								></div>
+								{#if item.progress > 0}
+									<span class="text-xs text-white">{item.progress}%</span>
+								{/if}
 							</div>
 						{:else if item.status === 'done'}
 							<div class="absolute inset-0 flex items-center justify-center bg-black/30">
@@ -344,7 +410,7 @@
 							</div>
 						{/if}
 
-						{#if item.status === 'pending'}
+						{#if item.status === 'pending' && !uploading}
 							<button
 								class="absolute top-1 right-1 rounded-full bg-black/50 p-1 text-white opacity-0 transition-opacity group-hover:opacity-100"
 								onclick={() => removeItem(index)}
