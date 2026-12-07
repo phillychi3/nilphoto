@@ -10,6 +10,21 @@
 		name: string;
 	}
 
+	const storageProviderLabels = {
+		s3: 'AWS S3',
+		r2: 'Cloudflare R2',
+		gdrive: 'Google Drive',
+		github: 'GitHub'
+	};
+
+	interface StorageConfig {
+		id: string;
+		name: string;
+		provider: keyof typeof storageProviderLabels;
+		isDefault: boolean | null;
+		config: { refreshToken?: string };
+	}
+
 	interface UploadItem {
 		file: File;
 		preview: string;
@@ -20,20 +35,42 @@
 
 	let albums = $state<Album[]>([]);
 	let selectedAlbumId = $state('');
+	let storageConfigs = $state<StorageConfig[]>([]);
+	let selectedStorageConfigId = $state('');
 	let newAlbumName = $state('');
 	let uploadItems = $state<UploadItem[]>([]);
 	let dragging = $state(false);
 	let loading = $state(true);
+	let uploading = $state(false);
 
 	onMount(async () => {
-		const res = await fetch('/api/albums?includePrivate=true');
+		const [res, configs] = await Promise.all([
+			fetch('/api/albums?includePrivate=true'),
+			fetch('/api/storage-configs')
+				.then(async (res): Promise<StorageConfig[]> => {
+					if (!res.ok) return [];
+					const data = await res.json();
+					return Array.isArray(data.configs) ? data.configs : [];
+				})
+				.catch(() => [])
+		]);
 		const data = await res.json();
 		albums = data.albums;
 		if (albums.length > 0) {
 			selectedAlbumId = albums[0].id;
 		}
+		storageConfigs = configs;
+		const availableConfigs = configs.filter((config) => !getStorageUnavailableReason(config));
+		selectedStorageConfigId =
+			(availableConfigs.find((config) => config.isDefault) ?? availableConfigs[0])?.id ?? '';
 		loading = false;
 	});
+
+	function getStorageUnavailableReason({ provider, config }: StorageConfig) {
+		if (provider === 'github') return '尚未支援';
+		if (provider === 'gdrive' && !config.refreshToken) return '尚未授權';
+		return '';
+	}
 
 	async function createAlbum() {
 		if (!newAlbumName.trim()) return;
@@ -93,7 +130,7 @@
 		uploadItems = uploadItems.filter((_, i) => i !== index);
 	}
 
-	async function uploadFile(index: number) {
+	async function uploadFile(index: number, storageConfigId: string) {
 		const item = uploadItems[index];
 		uploadItems[index] = { ...item, status: 'uploading', progress: 0 };
 
@@ -102,6 +139,9 @@
 			formData.append('file', item.file);
 			if (selectedAlbumId) {
 				formData.append('albumId', selectedAlbumId);
+			}
+			if (storageConfigId) {
+				formData.append('storageConfigId', storageConfigId);
 			}
 
 			const res = await fetch('/api/photos/upload', {
@@ -121,15 +161,22 @@
 	}
 
 	async function uploadAll() {
+		if (uploading) return;
+		uploading = true;
+		const storageConfigId = selectedStorageConfigId;
 		const CONCURRENCY = 3;
 		const pendingIndices = uploadItems
 			.map((item, index) => ({ item, index }))
 			.filter(({ item }) => item.status === 'pending')
 			.map(({ index }) => index);
 
-		for (let i = 0; i < pendingIndices.length; i += CONCURRENCY) {
-			const batch = pendingIndices.slice(i, i + CONCURRENCY);
-			await Promise.all(batch.map((index) => uploadFile(index)));
+		try {
+			for (let i = 0; i < pendingIndices.length; i += CONCURRENCY) {
+				const batch = pendingIndices.slice(i, i + CONCURRENCY);
+				await Promise.all(batch.map((index) => uploadFile(index, storageConfigId)));
+			}
+		} finally {
+			uploading = false;
 		}
 	}
 
@@ -154,7 +201,7 @@
 				<Card.Title>選擇相簿</Card.Title>
 			</Card.Header>
 			<Card.Content>
-				<div class="flex flex-col gap-4 sm:flex-row">
+				<div class="flex flex-col gap-4 sm:flex-row sm:items-end">
 					<div class="flex-1">
 						<select
 							class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
@@ -166,6 +213,29 @@
 							{/each}
 						</select>
 					</div>
+					{#if storageConfigs.length > 0}
+						<div class="flex-1">
+							<label for="storage-config" class="mb-1 block text-sm">儲存位置</label>
+							<select
+								id="storage-config"
+								class="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-xs focus-visible:border-ring focus-visible:ring-[3px] focus-visible:ring-ring/50"
+								bind:value={selectedStorageConfigId}
+								disabled={uploading}
+							>
+								{#if !selectedStorageConfigId}
+									<option value="" disabled>沒有可用的儲存設定</option>
+								{/if}
+								{#each storageConfigs as config (config.id)}
+									{@const reason = getStorageUnavailableReason(config)}
+									<option value={config.id} disabled={Boolean(reason)}>
+										{config.name}（{storageProviderLabels[config.provider]}）{config.isDefault
+											? '・預設'
+											: ''}{reason ? `（${reason}）` : ''}
+									</option>
+								{/each}
+							</select>
+						</div>
+					{/if}
 					<div class="flex gap-2">
 						<Input
 							placeholder="新相簿名稱"
@@ -177,6 +247,9 @@
 						</Button>
 					</div>
 				</div>
+				{#if storageConfigs.length === 0}
+					<p class="mt-3 text-sm text-muted-foreground">目前沒有雲端儲存設定，將存到本機</p>
+				{/if}
 			</Card.Content>
 		</Card.Root>
 
@@ -229,7 +302,7 @@
 				<p class="text-sm text-muted-foreground">
 					{uploadItems.length} 個檔案 &middot; {doneCount} 已上傳
 				</p>
-				<Button onclick={uploadAll} disabled={pendingCount === 0}>
+				<Button onclick={uploadAll} disabled={uploading || pendingCount === 0}>
 					上傳全部 ({pendingCount})
 				</Button>
 			</div>

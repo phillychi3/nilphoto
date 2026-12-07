@@ -1,6 +1,6 @@
 import type { RequestHandler } from '@sveltejs/kit';
 import { db } from '#lib/server/db/index.js';
-import { photos, photoExif, albums, albumPhotos } from '#lib/server/db/schema.js';
+import { photos, photoExif, albums, albumPhotos, storageConfigs } from '#lib/server/db/schema.js';
 import { eq } from 'drizzle-orm';
 import {
 	getStorageForPhoto,
@@ -22,6 +22,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		const formData = await request.formData();
 		const file = formData.get('file') as File | null;
 		const albumId = formData.get('albumId') as string | null;
+		const requestedStorageConfigId = formData.get('storageConfigId');
 		const title = formData.get('title') as string | null;
 		const description = formData.get('description') as string | null;
 
@@ -52,10 +53,31 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 			}
 		}
 
+		const selectedConfig =
+			typeof requestedStorageConfigId === 'string' && requestedStorageConfigId
+				? await db.query.storageConfigs.findFirst({
+						where: eq(storageConfigs.id, requestedStorageConfigId)
+					})
+				: undefined;
+		if (requestedStorageConfigId) {
+			if (!selectedConfig) {
+				return Response.json({ error: '指定的儲存設定不存在' }, { status: 400 });
+			}
+			if (selectedConfig.provider === 'github') {
+				return Response.json({ error: '此儲存提供者尚未支援上傳' }, { status: 400 });
+			}
+			if (
+				selectedConfig.provider === 'gdrive' &&
+				!(selectedConfig.config as Record<string, string> | null)?.refreshToken
+			) {
+				return Response.json({ error: 'Google Drive 尚未授權，請先到設定頁授權' }, { status: 400 });
+			}
+		}
+
 		const buffer = Buffer.from(await file.arrayBuffer());
 		const { metadata, thumbnail, exif } = await processImage(buffer);
 
-		const config = await getDefaultStorageConfig();
+		const config = selectedConfig ?? (await getDefaultStorageConfig());
 		const storageProvider = config?.provider ?? 'local';
 		const storageConfigId = config?.id ?? null;
 		const storage = await getStorageForPhoto({ storageProvider, storageConfigId });
