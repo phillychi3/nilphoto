@@ -2,7 +2,7 @@ import type { RequestHandler } from '@sveltejs/kit';
 import { db } from '#lib/server/db/index.js';
 import { albums, albumPhotos } from '#lib/server/db/schema.js';
 import { eq, asc } from 'drizzle-orm';
-import { resolvePhotoUrls, getStorage } from '#lib/server/storage/index.js';
+import { resolvePhotoUrls, type StorageAdapter } from '#lib/server/storage/index.js';
 
 // GET /api/albums/:id - Get album with photos
 export const GET: RequestHandler = async ({ params, locals, url }) => {
@@ -52,17 +52,12 @@ export const GET: RequestHandler = async ({ params, locals, url }) => {
 		}
 	});
 
-	const storage = links.length > 0 ? await getStorage() : null;
+	const storageCache = new Map<string, StorageAdapter>();
 
 	const photosWithUrls = await Promise.all(
 		links.map(async (link) => {
 			const photo = link.photo;
-			const { url: resolvedUrl, thumbnailUrl } = await resolvePhotoUrls(
-				photo.storagePath,
-				photo.thumbnailPath,
-				photo.storageProvider,
-				storage
-			);
+			const { url: resolvedUrl, thumbnailUrl } = await resolvePhotoUrls(photo, storageCache);
 			return {
 				...photo,
 				tags: photo.photoTags.map((photoTag) => photoTag.tag),

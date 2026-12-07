@@ -27,4 +27,5 @@ vite.config.ts.timestamp-*
 
 # Uploads
 data/uploads/
+data/cache/
 /.claude

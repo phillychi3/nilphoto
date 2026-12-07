@@ -1,6 +1,6 @@
 import type { RequestHandler } from '@sveltejs/kit';
 import { db } from '#lib/server/db/index.js';
-import { storageConfigs } from '#lib/server/db/schema.js';
+import { backupSchedules, backups, photos, storageConfigs } from '#lib/server/db/schema.js';
 import { eq } from 'drizzle-orm';
 import { maskStorageConfig } from '../mask-config';
 
@@ -93,15 +93,41 @@ export const DELETE: RequestHandler = async ({ params, locals }) => {
 		return Response.json({ error: '沒有權限' }, { status: 403 });
 	}
 
-	const existing = await db.query.storageConfigs.findFirst({
-		where: eq(storageConfigs.id, params.id!)
+	const id = params.id!;
+	return db.transaction(async (tx) => {
+		const existing = await tx.query.storageConfigs.findFirst({
+			where: eq(storageConfigs.id, id)
+		});
+
+		if (!existing) {
+			return Response.json({ error: '儲存設定不存在' }, { status: 404 });
+		}
+
+		const photoCount = await tx.$count(photos, eq(photos.storageConfigId, id));
+		if (photoCount > 0) {
+			return Response.json(
+				{ error: `仍有 ${photoCount} 張照片使用此儲存設定，無法刪除` },
+				{ status: 409 }
+			);
+		}
+
+		const backupCount = await tx.$count(backups, eq(backups.storageConfigId, id));
+		if (backupCount > 0) {
+			return Response.json(
+				{ error: `仍有 ${backupCount} 筆備份使用此儲存設定，無法刪除` },
+				{ status: 409 }
+			);
+		}
+
+		const scheduleCount = await tx.$count(backupSchedules, eq(backupSchedules.storageConfigId, id));
+		if (scheduleCount > 0) {
+			return Response.json(
+				{ error: `仍有 ${scheduleCount} 筆備份排程使用此儲存設定，無法刪除` },
+				{ status: 409 }
+			);
+		}
+
+		await tx.delete(storageConfigs).where(eq(storageConfigs.id, id));
+		return Response.json({ success: true });
 	});
-
-	if (!existing) {
-		return Response.json({ error: '儲存設定不存在' }, { status: 404 });
-	}
-
-	await db.delete(storageConfigs).where(eq(storageConfigs.id, params.id!));
-
-	return Response.json({ success: true });
 };

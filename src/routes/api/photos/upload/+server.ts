@@ -3,9 +3,9 @@ import { db } from '#lib/server/db/index.js';
 import { photos, photoExif, albums, albumPhotos } from '#lib/server/db/schema.js';
 import { eq } from 'drizzle-orm';
 import {
-	getStorage,
+	getStorageForPhoto,
 	generateStorageKey,
-	getDefaultStorageProvider
+	getDefaultStorageConfig
 } from '#lib/server/storage/index.js';
 import { processImage, isValidImageType, MAX_FILE_SIZE } from '#lib/server/services/image.js';
 
@@ -55,8 +55,10 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		const buffer = Buffer.from(await file.arrayBuffer());
 		const { metadata, thumbnail, exif } = await processImage(buffer);
 
-		const storage = await getStorage();
-		const storageProvider = await getDefaultStorageProvider();
+		const config = await getDefaultStorageConfig();
+		const storageProvider = config?.provider ?? 'local';
+		const storageConfigId = config?.id ?? null;
+		const storage = await getStorageForPhoto({ storageProvider, storageConfigId });
 
 		const originalKey = generateStorageKey(file.name, 'photos');
 		const thumbnailKey = generateStorageKey(file.name, 'thumbnails');
@@ -77,6 +79,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 				storagePath: originalKey,
 				thumbnailPath: thumbnailKey,
 				storageProvider,
+				storageConfigId,
 				width: metadata.width,
 				height: metadata.height,
 				aspectRatio: metadata.aspectRatio,

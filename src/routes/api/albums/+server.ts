@@ -2,7 +2,7 @@ import type { RequestHandler } from '@sveltejs/kit';
 import { db } from '#lib/server/db/index.js';
 import { albums, albumPhotos } from '#lib/server/db/schema.js';
 import { eq, desc, or, and, asc } from 'drizzle-orm';
-import { resolvePhotoUrls, getStorage } from '#lib/server/storage/index.js';
+import { resolvePhotoUrls, type StorageAdapter } from '#lib/server/storage/index.js';
 
 function generateShareToken(): string {
 	return crypto.randomUUID().replace(/-/g, '').slice(0, 16);
@@ -34,17 +34,12 @@ export const GET: RequestHandler = async ({ locals, url }) => {
 			}
 		});
 
-		const storage = links.length > 0 ? await getStorage() : null;
+		const storageCache = new Map<string, StorageAdapter>();
 
 		const photosWithUrls = await Promise.all(
 			links.map(async (l) => {
 				const photo = l.photo;
-				const { url: resolvedUrl, thumbnailUrl } = await resolvePhotoUrls(
-					photo.storagePath,
-					photo.thumbnailPath,
-					photo.storageProvider,
-					storage
-				);
+				const { url: resolvedUrl, thumbnailUrl } = await resolvePhotoUrls(photo, storageCache);
 				return { ...photo, url: resolvedUrl, thumbnailUrl };
 			})
 		);

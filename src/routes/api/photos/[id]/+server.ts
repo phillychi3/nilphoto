@@ -2,7 +2,8 @@ import type { RequestHandler } from '@sveltejs/kit';
 import { db } from '#lib/server/db/index.js';
 import { photos } from '#lib/server/db/schema.js';
 import { eq } from 'drizzle-orm';
-import { getStorage } from '#lib/server/storage/index.js';
+import { getStorageForPhoto, resolvePhotoUrls } from '#lib/server/storage/index.js';
+import { evictCached } from '#lib/server/storage/cache.js';
 
 // GET /api/photos/:id - Get photo detail
 export const GET: RequestHandler = async ({ params, locals }) => {
@@ -36,11 +37,7 @@ export const GET: RequestHandler = async ({ params, locals }) => {
 		return Response.json({ error: '沒有權限查看此圖片' }, { status: 403 });
 	}
 
-	const storage = await getStorage();
-	const [url, thumbnailUrl] = await Promise.all([
-		storage.getUrl(photo.storagePath),
-		photo.thumbnailPath ? storage.getUrl(photo.thumbnailPath) : Promise.resolve(null)
-	]);
+	const { url, thumbnailUrl } = await resolvePhotoUrls(photo);
 
 	return Response.json({
 		photo: {
@@ -106,15 +103,23 @@ export const DELETE: RequestHandler = async ({ params, locals }) => {
 		return Response.json({ error: '沒有權限刪除此圖片' }, { status: 403 });
 	}
 
+	const paths = [
+		...new Set([photo.storagePath, photo.thumbnailPath, photo.videoPreviewPath])
+	].filter((path) => path !== null);
 	try {
-		const storage = await getStorage();
-		await storage.delete(photo.storagePath);
-		if (photo.thumbnailPath) {
-			await storage.delete(photo.thumbnailPath);
+		const storage = await getStorageForPhoto(photo);
+		const results = await Promise.allSettled(paths.map((path) => storage.delete(path)));
+		for (const result of results) {
+			if (result.status === 'rejected') console.error('無法從儲存服務刪除檔案：', result.reason);
 		}
 	} catch (error) {
-		console.error('Failed to delete from storage:', error);
+		console.error('無法從儲存服務刪除檔案：', error);
 	}
+	await Promise.all(
+		paths.map((path) =>
+			evictCached(path).catch((error) => console.error('無法清除儲存快取：', error))
+		)
+	);
 
 	// Delete from DB (cascade handles exif, albumPhotos, photoTags)
 	await db.delete(photos).where(eq(photos.id, params.id!));

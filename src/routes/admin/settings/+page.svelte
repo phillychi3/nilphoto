@@ -53,6 +53,7 @@
 
 	let configs = $state<StorageConfig[]>([]);
 	let loadingStorage = $state(true);
+	let deleteError = $state('');
 	let showCreate = $state(false);
 	let testing = $state<string | null>(null);
 	let testResult = $state<{ success: boolean; message: string } | null>(null);
@@ -232,8 +233,18 @@
 
 	async function deleteConfig(config: StorageConfig) {
 		if (!confirm(`確定要刪除「${config.name}」？`)) return;
-		await fetch(`/api/storage-configs/${config.id}`, { method: 'DELETE' });
-		await loadConfigs();
+		deleteError = '';
+		try {
+			const res = await fetch(`/api/storage-configs/${config.id}`, { method: 'DELETE' });
+			if (!res.ok) {
+				const data = await res.json();
+				deleteError = data.error || '刪除儲存設定失敗';
+				return;
+			}
+			await loadConfigs();
+		} catch {
+			deleteError = '刪除儲存設定失敗';
+		}
 	}
 
 	async function testConnection(configId: string) {
@@ -632,6 +643,9 @@
 		>
 			{driveNotice.message}
 		</p>
+	{/if}
+	{#if deleteError}
+		<p role="alert" class="mb-4 text-sm text-destructive">{deleteError}</p>
 	{/if}
 
 	{#if loadingStorage}

@@ -36,16 +36,13 @@ export async function getStorage(configId?: string): Promise<StorageAdapter> {
 				where: eq(storageConfigs.isDefault, true)
 			});
 
-	if (!config) {
-		return new LocalAdapter({
-			basePath: 'data/uploads',
-			baseUrl: '/uploads'
-		});
-	}
+	return createAdapter(config);
+}
 
-	const settings = config.config as Record<string, string>;
+function createAdapter(config?: typeof storageConfigs.$inferSelect): StorageAdapter {
+	const settings = (config?.config ?? {}) as Record<string, string>;
 
-	switch (config.provider) {
+	switch (config?.provider) {
 		case 's3':
 		case 'r2':
 			return new S3Adapter({
@@ -77,13 +74,66 @@ export async function getStorage(configId?: string): Promise<StorageAdapter> {
 }
 
 /**
- * 取得目前預設的儲存服務提供者名稱
+ * 取得目前預設的儲存設定 ID 和提供者
  */
-export async function getDefaultStorageProvider(): Promise<StorageProvider> {
+export async function getDefaultStorageConfig(): Promise<{
+	id: string;
+	provider: StorageProvider;
+} | null> {
 	const config = await db.query.storageConfigs.findFirst({
-		where: eq(storageConfigs.isDefault, true)
+		where: eq(storageConfigs.isDefault, true),
+		columns: { id: true, provider: true }
 	});
-	return config?.provider || 'local';
+	return config ?? null;
+}
+
+type PhotoStorage = { storageProvider: string; storageConfigId: string | null };
+
+async function loadPhotoStorage({ storageProvider, storageConfigId }: PhotoStorage) {
+	if (storageProvider === 'local') return createAdapter();
+	if (storageConfigId === null) return getStorage();
+
+	const config = await db.query.storageConfigs.findFirst({
+		where: eq(storageConfigs.id, storageConfigId)
+	});
+	if (!config) throw new Error('照片的儲存設定已被刪除');
+	return createAdapter(config);
+}
+
+// 相簿會並行解析網址，同一個快取內共用尚未完成的查詢。
+const pendingAdapters = new WeakMap<
+	Map<string, StorageAdapter>,
+	Map<string, Promise<StorageAdapter>>
+>();
+
+export async function getStorageForPhoto(
+	photo: PhotoStorage,
+	cache?: Map<string, StorageAdapter>
+): Promise<StorageAdapter> {
+	if (!cache) return loadPhotoStorage(photo);
+
+	const key =
+		photo.storageProvider === 'local' ? '__local__' : (photo.storageConfigId ?? '__default__');
+	const cached = cache.get(key);
+	if (cached) return cached;
+
+	let pending = pendingAdapters.get(cache);
+	if (!pending) {
+		pending = new Map();
+		pendingAdapters.set(cache, pending);
+	}
+	const existing = pending.get(key);
+	if (existing) return existing;
+
+	const adapter = loadPhotoStorage(photo);
+	pending.set(key, adapter);
+	try {
+		const storage = await adapter;
+		cache.set(key, storage);
+		return storage;
+	} finally {
+		pending.delete(key);
+	}
 }
 
 /**
@@ -104,13 +154,12 @@ export function generateStorageKey(originalFilename: string, prefix = 'uploads')
  * 否則回傳本地代理路徑 /uploads/...
  */
 export async function resolvePhotoUrls(
-	storagePath: string,
-	thumbnailPath: string | null,
-	storageProvider: string,
-	cachedStorage?: StorageAdapter | null
+	photo: PhotoStorage & { storagePath: string; thumbnailPath: string | null },
+	cache?: Map<string, StorageAdapter>
 ): Promise<{ url: string; thumbnailUrl: string | null }> {
+	const { storagePath, thumbnailPath, storageProvider } = photo;
 	if (storageProvider === 's3' || storageProvider === 'r2') {
-		const storage = cachedStorage ?? (await getStorage());
+		const storage = await getStorageForPhoto(photo, cache);
 		const [url, thumbnailUrl] = await Promise.all([
 			storage.getUrl(storagePath),
 			thumbnailPath ? storage.getUrl(thumbnailPath) : Promise.resolve(null)

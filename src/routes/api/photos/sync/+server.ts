@@ -3,8 +3,8 @@ import { db } from '#lib/server/db/index.js';
 import { photos, photoExif, storageConfigs } from '#lib/server/db/schema.js';
 import { eq } from 'drizzle-orm';
 import {
-	getStorage,
-	getDefaultStorageProvider,
+	getStorageForPhoto,
+	getDefaultStorageConfig,
 	getContentType
 } from '#lib/server/storage/index.js';
 import { processImage } from '#lib/server/services/image.js';
@@ -38,17 +38,21 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 	};
 
 	try {
-		const storage = await getStorage(storageConfigId);
-
-		let providerName: 's3' | 'r2' | 'gdrive' | 'github' | 'local' = 'local';
-		if (storageConfigId) {
-			const config = await db.query.storageConfigs.findFirst({
-				where: eq(storageConfigs.id, storageConfigId)
-			});
-			providerName = (config?.provider as typeof providerName) ?? 'local';
-		} else {
-			providerName = await getDefaultStorageProvider();
+		const config = storageConfigId
+			? await db.query.storageConfigs.findFirst({
+					where: eq(storageConfigs.id, storageConfigId),
+					columns: { id: true, provider: true }
+				})
+			: await getDefaultStorageConfig();
+		if (storageConfigId && !config) {
+			return Response.json({ error: '儲存設定不存在' }, { status: 404 });
 		}
+		const storageProvider = config?.provider ?? 'local';
+		const resolvedConfigId = config?.id ?? null;
+		const storage = await getStorageForPhoto({
+			storageProvider,
+			storageConfigId: resolvedConfigId
+		});
 
 		const allObjects = await storage.listObjects(prefix);
 		const imageObjects = allObjects.filter((obj) => isImageKey(obj.key));
@@ -91,7 +95,8 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 						size: obj.size,
 						storagePath: obj.key,
 						thumbnailPath: thumbnailKey,
-						storageProvider: providerName,
+						storageProvider,
+						storageConfigId: resolvedConfigId,
 						width: metadata.width,
 						height: metadata.height,
 						aspectRatio: metadata.aspectRatio,

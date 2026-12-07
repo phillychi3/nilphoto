@@ -2,7 +2,12 @@ import type { RequestHandler } from '@sveltejs/kit';
 import { db } from '#lib/server/db/index.js';
 import { backups, photos } from '#lib/server/db/schema.js';
 import { desc, eq, count, and } from 'drizzle-orm';
-import { getStorage, LocalAdapter } from '#lib/server/storage/index.js';
+import {
+	getStorage,
+	getStorageForPhoto,
+	LocalAdapter,
+	type StorageAdapter
+} from '#lib/server/storage/index.js';
 
 // GET /api/backups - List backups with stats
 export const GET: RequestHandler = async ({ locals, url }) => {
@@ -99,13 +104,20 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		storagePath: string;
 		originalFilename: string;
 		storageProvider: string;
+		storageConfigId: string | null;
 	}[];
 
 	if (photoIds && photoIds.length > 0) {
 		// Specific photos
 		targetPhotos = await db.query.photos.findMany({
 			where: (p, { inArray }) => inArray(p.id, photoIds),
-			columns: { id: true, storagePath: true, originalFilename: true, storageProvider: true }
+			columns: {
+				id: true,
+				storagePath: true,
+				originalFilename: true,
+				storageProvider: true,
+				storageConfigId: true
+			}
 		});
 	} else {
 		// All photos not yet backed up to this config
@@ -116,7 +128,13 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		const backedIds = new Set(alreadyBacked.map((b) => b.photoId));
 
 		const allPhotos = await db.query.photos.findMany({
-			columns: { id: true, storagePath: true, originalFilename: true, storageProvider: true }
+			columns: {
+				id: true,
+				storagePath: true,
+				originalFilename: true,
+				storageProvider: true,
+				storageConfigId: true
+			}
 		});
 		targetPhotos = allPhotos.filter((p) => !backedIds.has(p.id));
 	}
@@ -150,9 +168,10 @@ async function processBackups(
 		storagePath: string;
 		originalFilename: string;
 		storageProvider: string;
+		storageConfigId: string | null;
 	}[]
 ) {
-	const defaultStorage = await getStorage(); // Default storage
+	const storageCache = new Map<string, StorageAdapter>();
 	const localStorage = new LocalAdapter({
 		basePath: 'data/uploads',
 		baseUrl: '/uploads'
@@ -174,20 +193,14 @@ async function processBackups(
 		await db.update(backups).set({ status: 'in_progress' }).where(eq(backups.id, backupRecord.id));
 
 		try {
-			// 根據 storageProvider 選擇來源，若失敗則 fallback
+			// 依照片的儲存設定讀取，遠端讀取失敗時再嘗試本地副本。
 			let data: Buffer;
-			if (photo.storageProvider === 'local') {
-				try {
-					data = await localStorage.download(photo.storagePath);
-				} catch {
-					data = await defaultStorage.download(photo.storagePath);
-				}
-			} else {
-				try {
-					data = await defaultStorage.download(photo.storagePath);
-				} catch {
-					data = await localStorage.download(photo.storagePath);
-				}
+			try {
+				const sourceStorage = await getStorageForPhoto(photo, storageCache);
+				data = await sourceStorage.download(photo.storagePath);
+			} catch (error) {
+				if (photo.storageProvider === 'local') throw error;
+				data = await localStorage.download(photo.storagePath);
 			}
 
 			const backupKey = `backups/${photo.storagePath}`;

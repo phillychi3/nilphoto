@@ -1,7 +1,12 @@
 import { error, type RequestHandler } from '@sveltejs/kit';
+import { createHash } from 'node:crypto';
 import { readFile } from 'fs/promises';
 import { join } from 'path';
-import { getStorage } from '#lib/server/storage/index.js';
+import { db } from '#lib/server/db/index.js';
+import { photos } from '#lib/server/db/schema.js';
+import { getStorage, getStorageForPhoto } from '#lib/server/storage/index.js';
+import { getOrFetch } from '#lib/server/storage/cache.js';
+import { eq, or } from 'drizzle-orm';
 
 const MIME_TYPES: Record<string, string> = {
 	jpg: 'image/jpeg',
@@ -17,11 +22,18 @@ const MIME_TYPES: Record<string, string> = {
 	webm: 'video/webm'
 };
 
-export const GET: RequestHandler = async ({ params }) => {
+export const GET: RequestHandler = async ({ params, request }) => {
 	const filePath = params.path;
 
 	if (!filePath || filePath.includes('..')) {
-		throw error(400, 'Invalid path');
+		throw error(400, '無效的檔案路徑');
+	}
+
+	const etag = `"${createHash('sha256').update(filePath).digest('hex').slice(0, 16)}"`;
+	const headers = { ETag: etag, 'Cache-Control': 'public, max-age=31536000, immutable' };
+	const ifNoneMatch = request.headers.get('If-None-Match');
+	if (ifNoneMatch?.split(',').some((tag) => tag.trim().replace(/^W\//, '') === etag)) {
+		return new Response(null, { status: 304, headers });
 	}
 
 	const fullPath = join('data/uploads', filePath);
@@ -34,27 +46,39 @@ export const GET: RequestHandler = async ({ params }) => {
 
 		return new Response(new Uint8Array(data), {
 			headers: {
+				...headers,
 				'Content-Type': contentType,
-				'Cache-Control': 'public, max-age=31536000, immutable'
+				'Content-Length': String(data.length)
 			}
 		});
 	} catch {
-		// 本地找不到，嘗試從預設儲存服務下載並代理
+		// 本地找不到，依照片的儲存設定下載並代理。
 	}
 
 	try {
-		const storage = await getStorage();
-		const data = await storage.download(filePath);
+		const data = await getOrFetch(filePath, async () => {
+			const photo = await db.query.photos.findFirst({
+				where: or(
+					eq(photos.storagePath, filePath),
+					eq(photos.thumbnailPath, filePath),
+					eq(photos.videoPreviewPath, filePath)
+				),
+				columns: { storageProvider: true, storageConfigId: true }
+			});
+			const storage = photo ? await getStorageForPhoto(photo) : await getStorage();
+			return storage.download(filePath);
+		});
 
 		return new Response(new Uint8Array(data), {
 			headers: {
+				...headers,
 				'Content-Type': contentType,
-				'Cache-Control': 'public, max-age=31536000, immutable'
+				'Content-Length': String(data.length)
 			}
 		});
 	} catch {
 		// 遠端也找不到
 	}
 
-	throw error(404, 'File not found');
+	throw error(404, '找不到檔案');
 };

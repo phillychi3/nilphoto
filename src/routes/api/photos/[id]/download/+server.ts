@@ -2,7 +2,7 @@ import { type RequestHandler } from '@sveltejs/kit';
 import { db } from '#lib/server/db/index.js';
 import { photos } from '#lib/server/db/schema.js';
 import { eq } from 'drizzle-orm';
-import { getStorage, getContentType } from '#lib/server/storage/index.js';
+import { getStorageForPhoto, getContentType } from '#lib/server/storage/index.js';
 
 export const GET: RequestHandler = async ({ params, locals }) => {
 	const photo = await db.query.photos.findFirst({
@@ -28,7 +28,7 @@ export const GET: RequestHandler = async ({ params, locals }) => {
 		return new Response('沒有權限下載此圖片', { status: 403 });
 	}
 
-	const storage = await getStorage();
+	const storage = await getStorageForPhoto(photo);
 	const buffer = await storage.download(photo.storagePath);
 	const contentType = getContentType(photo.originalFilename);
 	const filename = encodeURIComponent(photo.originalFilename);

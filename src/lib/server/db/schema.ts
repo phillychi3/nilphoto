@@ -80,6 +80,7 @@ export const photos = sqliteTable(
 		storageProvider: text('storage_provider', {
 			enum: ['s3', 'r2', 'gdrive', 'github', 'local']
 		}).notNull(),
+		storageConfigId: text('storage_config_id').references(() => storageConfigs.id),
 		// 圖片資訊
 		width: integer('width'),
 		height: integer('height'),
@@ -98,7 +99,13 @@ export const photos = sqliteTable(
 		createdAt: integer('created_at', { mode: 'timestamp' }).$defaultFn(() => new Date()),
 		updatedAt: integer('updated_at', { mode: 'timestamp' }).$defaultFn(() => new Date())
 	},
-	(table) => [index('photos_uploaded_by_idx').on(table.uploadedBy)]
+	(table) => [
+		index('photos_uploaded_by_idx').on(table.uploadedBy),
+		index('photos_storage_config_idx').on(table.storageConfigId),
+		index('photos_storage_path_idx').on(table.storagePath),
+		index('photos_thumbnail_path_idx').on(table.thumbnailPath),
+		index('photos_video_preview_path_idx').on(table.videoPreviewPath)
+	]
 );
 
 // ============================================
@@ -321,6 +328,10 @@ export const albumsRelations = relations(albums, ({ one, many }) => ({
 
 export const photosRelations = relations(photos, ({ one, many }) => ({
 	uploader: one(users, { fields: [photos.uploadedBy], references: [users.id] }),
+	storageConfig: one(storageConfigs, {
+		fields: [photos.storageConfigId],
+		references: [storageConfigs.id]
+	}),
 	exif: one(photoExif, { fields: [photos.id], references: [photoExif.photoId] }),
 	backups: many(backups),
 	albumPhotos: many(albumPhotos),
@@ -346,6 +357,7 @@ export const photoExifRelations = relations(photoExif, ({ one }) => ({
 }));
 
 export const storageConfigsRelations = relations(storageConfigs, ({ many }) => ({
+	photos: many(photos),
 	backups: many(backups),
 	schedules: many(backupSchedules)
 }));

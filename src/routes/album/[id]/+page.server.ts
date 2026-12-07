@@ -32,11 +32,7 @@ export const load: PageServerLoad = async ({ params, locals, url }) => {
 
 	let image: string | null = null;
 	if (cover) {
-		const { url: photoUrl, thumbnailUrl } = await resolvePhotoUrls(
-			cover.storagePath,
-			cover.thumbnailPath,
-			cover.storageProvider
-		);
+		const { url: photoUrl, thumbnailUrl } = await resolvePhotoUrls(cover);
 		image = new URL(thumbnailUrl ?? photoUrl, url.origin).href;
 	}
 
