@@ -40,7 +40,7 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 	try {
 		const storage = await getStorage(storageConfigId);
 
-		let providerName: 's3' | 'r2' | 'github' | 'local' = 'local';
+		let providerName: 's3' | 'r2' | 'gdrive' | 'github' | 'local' = 'local';
 		if (storageConfigId) {
 			const config = await db.query.storageConfigs.findFirst({
 				where: eq(storageConfigs.id, storageConfigId)

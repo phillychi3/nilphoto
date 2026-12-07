@@ -1,7 +1,7 @@
 import type { RequestHandler } from '@sveltejs/kit';
 import { db } from '#lib/server/db/index.js';
 import { storageConfigs } from '#lib/server/db/schema.js';
-import { eq } from 'drizzle-orm';
+import { maskStorageConfig } from './mask-config';
 
 // GET /api/storage-configs - List all storage configs
 export const GET: RequestHandler = async ({ locals }) => {
@@ -12,17 +12,10 @@ export const GET: RequestHandler = async ({ locals }) => {
 	const configs = await db.select().from(storageConfigs);
 
 	// Mask secrets in response
-	const masked = configs.map((c) => {
-		const config = c.config as Record<string, string>;
-		return {
-			...c,
-			config: {
-				...config,
-				accessKeyId: config.accessKeyId ? '***' + config.accessKeyId.slice(-4) : undefined,
-				secretAccessKey: config.secretAccessKey ? '********' : undefined
-			}
-		};
-	});
+	const masked = configs.map((c) => ({
+		...c,
+		config: maskStorageConfig(c.config as Record<string, string>)
+	}));
 
 	return Response.json({ configs: masked });
 };
@@ -39,8 +32,20 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		return Response.json({ error: '缺少必要欄位' }, { status: 400 });
 	}
 
-	if (!['s3', 'r2', 'github'].includes(provider)) {
+	if (!['s3', 'r2', 'gdrive', 'github'].includes(provider)) {
 		return Response.json({ error: '不支援的儲存提供者' }, { status: 400 });
+	}
+
+	if (
+		provider === 'gdrive' &&
+		!['clientId', 'clientSecret', 'folderId'].every(
+			(key) => typeof config[key] === 'string' && config[key].trim()
+		)
+	) {
+		return Response.json(
+			{ error: '缺少 Google Drive 用戶端 ID、用戶端密鑰或資料夾 ID' },
+			{ status: 400 }
+		);
 	}
 
 	// Validate config fields based on provider
@@ -71,5 +76,6 @@ export const POST: RequestHandler = async ({ request, locals }) => {
 		})
 		.returning();
 
+	if (provider === 'gdrive') newConfig.config = maskStorageConfig(config);
 	return Response.json({ config: newConfig }, { status: 201 });
 };

@@ -77,7 +77,9 @@ export const photos = sqliteTable(
 		// 儲存路徑
 		storagePath: text('storage_path').notNull(),
 		thumbnailPath: text('thumbnail_path'),
-		storageProvider: text('storage_provider', { enum: ['s3', 'r2', 'github', 'local'] }).notNull(),
+		storageProvider: text('storage_provider', {
+			enum: ['s3', 'r2', 'gdrive', 'github', 'local']
+		}).notNull(),
 		// 圖片資訊
 		width: integer('width'),
 		height: integer('height'),
@@ -145,7 +147,7 @@ export const storageConfigs = sqliteTable('storage_configs', {
 	id: text('id')
 		.primaryKey()
 		.$defaultFn(() => crypto.randomUUID()),
-	provider: text('provider', { enum: ['s3', 'r2', 'github'] }).notNull(),
+	provider: text('provider', { enum: ['s3', 'r2', 'gdrive', 'github'] }).notNull(),
 	name: text('name').notNull(),
 	isDefault: integer('is_default', { mode: 'boolean' }).default(false),
 	config: text('config', { mode: 'json' }).notNull(),

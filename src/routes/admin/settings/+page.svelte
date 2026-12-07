@@ -7,6 +7,7 @@
 	import { Label } from '#lib/components/ui/label/index.js';
 	import * as Card from '#lib/components/ui/card/index.js';
 	import * as Dialog from '#lib/components/ui/dialog/index.js';
+	import type { GoogleDriveConfig, StorageProvider } from '#lib/server/storage/types.js';
 
 	// ===== Site Settings =====
 	let siteName = $state('');
@@ -17,6 +18,30 @@
 	let siteMessage = $state('');
 
 	// ===== Storage Configs =====
+	type EditableProvider = Extract<StorageProvider, 's3' | 'r2' | 'gdrive'>;
+
+	function readDriveConfig(config?: Record<string, string>): GoogleDriveConfig {
+		return {
+			clientId: config?.clientId || '',
+			clientSecret: config?.clientSecret || '',
+			refreshToken: config?.refreshToken || '',
+			folderId: config?.folderId || ''
+		};
+	}
+
+	function driveConfigComplete(config: GoogleDriveConfig): boolean {
+		return Boolean(config.clientId.trim() && config.clientSecret.trim() && config.folderId.trim());
+	}
+
+	function driveFormPayload(config: GoogleDriveConfig) {
+		return {
+			clientId: config.clientId.trim(),
+			clientSecret: config.clientSecret.trim(),
+			refreshToken: config.refreshToken.trim() || undefined,
+			folderId: config.folderId.trim()
+		};
+	}
+
 	interface StorageConfig {
 		id: string;
 		provider: string;
@@ -32,7 +57,7 @@
 	let testing = $state<string | null>(null);
 	let testResult = $state<{ success: boolean; message: string } | null>(null);
 
-	let formProvider = $state<'s3' | 'r2'>('s3');
+	let formProvider = $state<EditableProvider>('s3');
 	let formName = $state('');
 	let formIsDefault = $state(false);
 	let formBucket = $state('');
@@ -41,7 +66,13 @@
 	let formAccessKeyId = $state('');
 	let formSecretAccessKey = $state('');
 	let formPublicUrl = $state('');
+	let formDrive = $state(readDriveConfig());
+	let formReady = $derived(
+		Boolean(formName.trim()) &&
+			(formProvider === 'gdrive' ? driveConfigComplete(formDrive) : Boolean(formBucket.trim()))
+	);
 	let saving = $state(false);
+	let driveNotice = $state<{ success: boolean; message: string } | null>(null);
 
 	interface SyncResult {
 		total: number;
@@ -57,7 +88,8 @@
 	// Edit state
 	let showEdit = $state(false);
 	let editId = $state('');
-	let editProvider = $state<'s3' | 'r2'>('s3');
+	let editProvider = $state<EditableProvider>('s3');
+	let editingDrive = $state(false);
 	let editName = $state('');
 	let editIsDefault = $state(false);
 	let editBucket = $state('');
@@ -66,8 +98,25 @@
 	let editAccessKeyId = $state('');
 	let editSecretAccessKey = $state('');
 	let editPublicUrl = $state('');
+	let editDrive = $state(readDriveConfig());
+	let editReady = $derived(
+		Boolean(editName.trim()) &&
+			(editProvider === 'gdrive'
+				? driveConfigComplete(editDrive)
+				: Boolean(editBucket.trim()) &&
+					(!editingDrive || Boolean(editAccessKeyId.trim() && editSecretAccessKey.trim())))
+	);
 
 	onMount(async () => {
+		const outcome = page.url.searchParams.get('gdrive');
+		if (outcome === 'connected') {
+			driveNotice = { success: true, message: 'Google Drive 授權成功' };
+		} else if (outcome === 'error') {
+			driveNotice = {
+				success: false,
+				message: page.url.searchParams.get('message') || 'Google Drive 授權失敗'
+			};
+		}
 		await Promise.all([loadSiteSettings(), loadConfigs()]);
 	});
 
@@ -133,10 +182,11 @@
 		formAccessKeyId = '';
 		formSecretAccessKey = '';
 		formPublicUrl = '';
+		formDrive = readDriveConfig();
 	}
 
 	async function createConfig() {
-		if (!formName.trim() || !formBucket.trim()) return;
+		if (!formReady) return;
 		saving = true;
 
 		try {
@@ -147,14 +197,17 @@
 					provider: formProvider,
 					name: formName.trim(),
 					isDefault: formIsDefault,
-					config: {
-						bucket: formBucket.trim(),
-						region: formRegion.trim() || undefined,
-						endpoint: formEndpoint.trim() || undefined,
-						accessKeyId: formAccessKeyId.trim(),
-						secretAccessKey: formSecretAccessKey.trim(),
-						publicUrl: formPublicUrl.trim() || undefined
-					}
+					config:
+						formProvider === 'gdrive'
+							? driveFormPayload(formDrive)
+							: {
+									bucket: formBucket.trim(),
+									region: formRegion.trim() || undefined,
+									endpoint: formEndpoint.trim() || undefined,
+									accessKeyId: formAccessKeyId.trim(),
+									secretAccessKey: formSecretAccessKey.trim(),
+									publicUrl: formPublicUrl.trim() || undefined
+								}
 				})
 			});
 
@@ -207,7 +260,8 @@
 
 	function openEdit(config: StorageConfig) {
 		editId = config.id;
-		editProvider = config.provider as 's3' | 'r2';
+		editProvider = config.provider as EditableProvider;
+		editingDrive = editProvider === 'gdrive';
 		editName = config.name;
 		editIsDefault = config.isDefault;
 		editBucket = config.config.bucket || '';
@@ -216,11 +270,12 @@
 		editAccessKeyId = config.config.accessKeyId || '';
 		editSecretAccessKey = '';
 		editPublicUrl = config.config.publicUrl || '';
+		editDrive = readDriveConfig(config.config);
 		showEdit = true;
 	}
 
 	async function updateConfig() {
-		if (!editName.trim() || !editBucket.trim()) return;
+		if (!editReady) return;
 		saving = true;
 		try {
 			const res = await fetch(`/api/storage-configs/${editId}`, {
@@ -230,14 +285,17 @@
 					provider: editProvider,
 					name: editName.trim(),
 					isDefault: editIsDefault,
-					config: {
-						bucket: editBucket.trim(),
-						region: editRegion.trim() || undefined,
-						endpoint: editEndpoint.trim() || undefined,
-						accessKeyId: editAccessKeyId.trim() || undefined,
-						secretAccessKey: editSecretAccessKey.trim() || undefined,
-						publicUrl: editPublicUrl.trim() || undefined
-					}
+					config:
+						editProvider === 'gdrive'
+							? driveFormPayload(editDrive)
+							: {
+									bucket: editBucket.trim(),
+									region: editRegion.trim() || undefined,
+									endpoint: editEndpoint.trim() || undefined,
+									accessKeyId: editAccessKeyId.trim() || undefined,
+									secretAccessKey: editSecretAccessKey.trim() || undefined,
+									publicUrl: editPublicUrl.trim() || undefined
+								}
 				})
 			});
 			if (res.ok) {
@@ -296,6 +354,8 @@
 				return 'AWS S3';
 			case 'r2':
 				return 'Cloudflare R2';
+			case 'gdrive':
+				return 'Google Drive';
 			case 'github':
 				return 'GitHub';
 			default:
@@ -303,6 +363,45 @@
 		}
 	}
 </script>
+
+{#snippet driveFields(prefix: string, config: GoogleDriveConfig)}
+	<div class="space-y-2">
+		<Label for={prefix + '-client-id'}>用戶端 ID（Client ID）</Label>
+		<Input id={prefix + '-client-id'} bind:value={config.clientId} required />
+	</div>
+	<div class="space-y-2">
+		<Label for={prefix + '-client-secret'}>用戶端密鑰（Client Secret）</Label>
+		<Input
+			id={prefix + '-client-secret'}
+			type="password"
+			bind:value={config.clientSecret}
+			required
+		/>
+	</div>
+	<div class="space-y-2">
+		<Label for={prefix + '-refresh-token'}>更新權杖（Refresh Token，選填）</Label>
+		<Input id={prefix + '-refresh-token'} type="password" bind:value={config.refreshToken} />
+		<p class="text-xs text-muted-foreground">儲存設定後，可在下方列表點選「授權 Google」取得。</p>
+	</div>
+	<div class="space-y-2">
+		<Label for={prefix + '-folder-id'}>資料夾 ID（Folder ID）</Label>
+		<Input id={prefix + '-folder-id'} bind:value={config.folderId} required />
+		<p class="text-xs text-muted-foreground">
+			填入 Google Drive 資料夾網址 drive.google.com/drive/folders/ 後方的 ID。
+		</p>
+	</div>
+	<div class="space-y-2">
+		<Label for={prefix + '-redirect-uri'}>重新導向 URI（Redirect URI）</Label>
+		<Input
+			id={prefix + '-redirect-uri'}
+			value={page.url.origin + '/api/storage-configs/gdrive/callback'}
+			readonly
+		/>
+		<p class="text-xs text-muted-foreground">
+			將此網址複製到 Google Cloud Console 的授權重新導向 URI。
+		</p>
+	</div>
+{/snippet}
 
 <svelte:head>
 	<title>站點設定 - {page.data.siteName}</title>
@@ -395,7 +494,7 @@
 			<Dialog.Content class="max-w-lg">
 				<Dialog.Header>
 					<Dialog.Title>新增儲存設定</Dialog.Title>
-					<Dialog.Description>設定 S3 或 R2 儲存服務</Dialog.Description>
+					<Dialog.Description>設定 S3、R2 或 Google Drive 儲存服務</Dialog.Description>
 				</Dialog.Header>
 				<form
 					onsubmit={(e) => {
@@ -414,6 +513,7 @@
 							>
 								<option value="s3">AWS S3</option>
 								<option value="r2">Cloudflare R2</option>
+								<option value="gdrive">Google Drive</option>
 							</select>
 						</div>
 						<div class="space-y-2">
@@ -422,50 +522,54 @@
 						</div>
 					</div>
 
-					<div class="space-y-2">
-						<Label for="bucket">Bucket</Label>
-						<Input id="bucket" bind:value={formBucket} placeholder="my-bucket" required />
-					</div>
-
-					{#if formProvider === 's3'}
+					{#if formProvider === 'gdrive'}
+						{@render driveFields('create-drive', formDrive)}
+					{:else}
 						<div class="space-y-2">
-							<Label for="region">Region</Label>
-							<Input id="region" bind:value={formRegion} placeholder="ap-northeast-1" />
+							<Label for="bucket">Bucket</Label>
+							<Input id="bucket" bind:value={formBucket} placeholder="my-bucket" required />
 						</div>
-					{/if}
 
-					{#if formProvider === 'r2'}
+						{#if formProvider === 's3'}
+							<div class="space-y-2">
+								<Label for="region">Region</Label>
+								<Input id="region" bind:value={formRegion} placeholder="ap-northeast-1" />
+							</div>
+						{/if}
+
+						{#if formProvider === 'r2'}
+							<div class="space-y-2">
+								<Label for="endpoint">Endpoint</Label>
+								<Input
+									id="endpoint"
+									bind:value={formEndpoint}
+									placeholder="https://<account-id>.r2.cloudflarestorage.com"
+									required
+								/>
+							</div>
+						{/if}
+
+						<div class="grid grid-cols-2 gap-4">
+							<div class="space-y-2">
+								<Label for="access-key">Access Key ID</Label>
+								<Input id="access-key" bind:value={formAccessKeyId} required />
+							</div>
+							<div class="space-y-2">
+								<Label for="secret-key">Secret Access Key</Label>
+								<Input id="secret-key" type="password" bind:value={formSecretAccessKey} required />
+							</div>
+						</div>
+
 						<div class="space-y-2">
-							<Label for="endpoint">Endpoint</Label>
+							<Label for="public-url">Public URL (選填)</Label>
 							<Input
-								id="endpoint"
-								bind:value={formEndpoint}
-								placeholder="https://<account-id>.r2.cloudflarestorage.com"
-								required
+								id="public-url"
+								bind:value={formPublicUrl}
+								placeholder="https://cdn.example.com"
 							/>
+							<p class="text-xs text-muted-foreground">CDN 或自訂網域 URL，用於生成公開連結</p>
 						</div>
 					{/if}
-
-					<div class="grid grid-cols-2 gap-4">
-						<div class="space-y-2">
-							<Label for="access-key">Access Key ID</Label>
-							<Input id="access-key" bind:value={formAccessKeyId} required />
-						</div>
-						<div class="space-y-2">
-							<Label for="secret-key">Secret Access Key</Label>
-							<Input id="secret-key" type="password" bind:value={formSecretAccessKey} required />
-						</div>
-					</div>
-
-					<div class="space-y-2">
-						<Label for="public-url">Public URL (選填)</Label>
-						<Input
-							id="public-url"
-							bind:value={formPublicUrl}
-							placeholder="https://cdn.example.com"
-						/>
-						<p class="text-xs text-muted-foreground">CDN 或自訂網域 URL，用於生成公開連結</p>
-					</div>
 
 					<div class="flex items-center gap-2">
 						<input
@@ -478,7 +582,7 @@
 					</div>
 
 					<Dialog.Footer>
-						<Button type="submit" disabled={saving || !formName.trim() || !formBucket.trim()}>
+						<Button type="submit" disabled={saving || !formReady}>
 							{saving ? '建立中...' : '建立'}
 						</Button>
 					</Dialog.Footer>
@@ -521,6 +625,15 @@
 		</Card.Content>
 	</Card.Root>
 
+	{#if driveNotice}
+		<p
+			role="status"
+			class="mb-4 text-sm {driveNotice.success ? 'text-green-500' : 'text-destructive'}"
+		>
+			{driveNotice.message}
+		</p>
+	{/if}
+
 	{#if loadingStorage}
 		<div class="flex justify-center py-12">
 			<div class="text-muted-foreground">載入中...</div>
@@ -545,6 +658,11 @@
 								<span class="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
 									{providerLabel(config.provider)}
 								</span>
+								{#if config.provider === 'gdrive' && !config.config.refreshToken}
+									<span class="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+										尚未授權
+									</span>
+								{/if}
 								{#if config.isDefault}
 									<span class="rounded-full bg-primary/10 px-2 py-0.5 text-xs text-primary">
 										預設
@@ -552,19 +670,35 @@
 								{/if}
 							</div>
 							<p class="mt-0.5 text-xs text-muted-foreground">
-								Bucket: {config.config.bucket}
-								{#if config.config.region}
-									&middot; Region: {config.config.region}
+								{#if config.provider === 'gdrive'}
+									資料夾 ID：{config.config.folderId}
+								{:else}
+									Bucket: {config.config.bucket}
+									{#if config.config.region}
+										&middot; Region: {config.config.region}
+									{/if}
 								{/if}
 							</p>
 						</div>
-						<div class="flex items-center gap-2">
+						<div class="flex flex-wrap items-center justify-end gap-2">
 							{#if testResult && testing === null}
 								<span class="text-xs {testResult.success ? 'text-green-500' : 'text-destructive'}">
 									{testResult.message}
 								</span>
 							{/if}
 							<Button variant="outline" size="sm" onclick={() => openEdit(config)}>編輯</Button>
+							{#if config.provider === 'gdrive'}
+								<Button
+									variant="outline"
+									size="sm"
+									onclick={() => {
+										window.location.href =
+											'/api/storage-configs/' + config.id + '/gdrive/authorize';
+									}}
+								>
+									授權 Google
+								</Button>
+							{/if}
 							<Button
 								variant="outline"
 								size="sm"
@@ -661,6 +795,7 @@
 					>
 						<option value="s3">AWS S3</option>
 						<option value="r2">Cloudflare R2</option>
+						<option value="gdrive">Google Drive</option>
 					</select>
 				</div>
 				<div class="space-y-2">
@@ -669,55 +804,59 @@
 				</div>
 			</div>
 
-			<div class="space-y-2">
-				<Label for="edit-bucket">Bucket</Label>
-				<Input id="edit-bucket" bind:value={editBucket} placeholder="my-bucket" required />
-			</div>
-
-			{#if editProvider === 's3'}
+			{#if editProvider === 'gdrive'}
+				{@render driveFields('edit-drive', editDrive)}
+			{:else}
 				<div class="space-y-2">
-					<Label for="edit-region">Region</Label>
-					<Input id="edit-region" bind:value={editRegion} placeholder="ap-northeast-1" />
+					<Label for="edit-bucket">Bucket</Label>
+					<Input id="edit-bucket" bind:value={editBucket} placeholder="my-bucket" required />
+				</div>
+
+				{#if editProvider === 's3'}
+					<div class="space-y-2">
+						<Label for="edit-region">Region</Label>
+						<Input id="edit-region" bind:value={editRegion} placeholder="ap-northeast-1" />
+					</div>
+				{/if}
+
+				{#if editProvider === 'r2'}
+					<div class="space-y-2">
+						<Label for="edit-endpoint">Endpoint</Label>
+						<Input
+							id="edit-endpoint"
+							bind:value={editEndpoint}
+							placeholder="https://<account-id>.r2.cloudflarestorage.com"
+							required
+						/>
+					</div>
+				{/if}
+
+				<div class="grid grid-cols-2 gap-4">
+					<div class="space-y-2">
+						<Label for="edit-access-key">Access Key ID</Label>
+						<Input id="edit-access-key" bind:value={editAccessKeyId} placeholder="留空則不變更" />
+					</div>
+					<div class="space-y-2">
+						<Label for="edit-secret-key">Secret Access Key</Label>
+						<Input
+							id="edit-secret-key"
+							type="password"
+							bind:value={editSecretAccessKey}
+							placeholder="留空則不變更"
+						/>
+					</div>
+				</div>
+
+				<div class="space-y-2">
+					<Label for="edit-public-url">Public URL (選填)</Label>
+					<Input
+						id="edit-public-url"
+						bind:value={editPublicUrl}
+						placeholder="https://cdn.example.com"
+					/>
+					<p class="text-xs text-muted-foreground">CDN 或自訂網域 URL，用於生成公開連結</p>
 				</div>
 			{/if}
-
-			{#if editProvider === 'r2'}
-				<div class="space-y-2">
-					<Label for="edit-endpoint">Endpoint</Label>
-					<Input
-						id="edit-endpoint"
-						bind:value={editEndpoint}
-						placeholder="https://<account-id>.r2.cloudflarestorage.com"
-						required
-					/>
-				</div>
-			{/if}
-
-			<div class="grid grid-cols-2 gap-4">
-				<div class="space-y-2">
-					<Label for="edit-access-key">Access Key ID</Label>
-					<Input id="edit-access-key" bind:value={editAccessKeyId} placeholder="留空則不變更" />
-				</div>
-				<div class="space-y-2">
-					<Label for="edit-secret-key">Secret Access Key</Label>
-					<Input
-						id="edit-secret-key"
-						type="password"
-						bind:value={editSecretAccessKey}
-						placeholder="留空則不變更"
-					/>
-				</div>
-			</div>
-
-			<div class="space-y-2">
-				<Label for="edit-public-url">Public URL (選填)</Label>
-				<Input
-					id="edit-public-url"
-					bind:value={editPublicUrl}
-					placeholder="https://cdn.example.com"
-				/>
-				<p class="text-xs text-muted-foreground">CDN 或自訂網域 URL，用於生成公開連結</p>
-			</div>
 
 			<div class="flex items-center gap-2">
 				<input
@@ -731,7 +870,7 @@
 
 			<Dialog.Footer>
 				<Button variant="outline" onclick={() => (showEdit = false)}>取消</Button>
-				<Button type="submit" disabled={saving || !editName.trim() || !editBucket.trim()}>
+				<Button type="submit" disabled={saving || !editReady}>
 					{saving ? '儲存中...' : '儲存'}
 				</Button>
 			</Dialog.Footer>

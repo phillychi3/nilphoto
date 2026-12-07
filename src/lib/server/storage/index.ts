@@ -3,7 +3,8 @@ import { storageConfigs } from '#lib/server/db/schema.js';
 import { eq } from 'drizzle-orm';
 import { S3Adapter } from './adapters/s3';
 import { LocalAdapter } from './adapters/local';
-import type { StorageAdapter } from './types';
+import { GoogleDriveAdapter } from './adapters/gdrive';
+import type { StorageAdapter, StorageProvider } from './types';
 
 export type {
 	StorageAdapter,
@@ -12,11 +13,14 @@ export type {
 	UploadResult,
 	UrlOptions,
 	S3Config,
+	GoogleDriveConfig,
+	StorageProvider,
 	LocalConfig
 } from './types';
 
 export { S3Adapter } from './adapters/s3';
 export { LocalAdapter } from './adapters/local';
+export { GoogleDriveAdapter } from './adapters/gdrive';
 
 /**
  * 取得儲存服務
@@ -53,6 +57,14 @@ export async function getStorage(configId?: string): Promise<StorageAdapter> {
 				publicUrl: settings.publicUrl
 			});
 
+		case 'gdrive':
+			return new GoogleDriveAdapter({
+				clientId: settings.clientId,
+				clientSecret: settings.clientSecret,
+				refreshToken: settings.refreshToken,
+				folderId: settings.folderId
+			});
+
 		case 'github':
 			throw new Error('GitHub adapter not implemented yet');
 
@@ -67,7 +79,7 @@ export async function getStorage(configId?: string): Promise<StorageAdapter> {
 /**
  * 取得目前預設的儲存服務提供者名稱
  */
-export async function getDefaultStorageProvider(): Promise<'s3' | 'r2' | 'github' | 'local'> {
+export async function getDefaultStorageProvider(): Promise<StorageProvider> {
 	const config = await db.query.storageConfigs.findFirst({
 		where: eq(storageConfigs.isDefault, true)
 	});

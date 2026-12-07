@@ -63,6 +63,13 @@ export interface S3Config {
 	publicUrl?: string;
 }
 
+export interface GoogleDriveConfig {
+	clientId: string;
+	clientSecret: string;
+	refreshToken: string;
+	folderId: string;
+}
+
 /**
  * 本地儲存設定
  */
@@ -76,4 +83,4 @@ export interface LocalConfig {
 /**
  * 儲存服務提供者類型
  */
-export type StorageProvider = 's3' | 'r2' | 'github' | 'local';
+export type StorageProvider = 's3' | 'r2' | 'gdrive' | 'github' | 'local';

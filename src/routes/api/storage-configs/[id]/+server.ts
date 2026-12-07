@@ -2,6 +2,7 @@ import type { RequestHandler } from '@sveltejs/kit';
 import { db } from '#lib/server/db/index.js';
 import { storageConfigs } from '#lib/server/db/schema.js';
 import { eq } from 'drizzle-orm';
+import { maskStorageConfig } from '../mask-config';
 
 // PUT /api/storage-configs/:id - Update a storage config
 export const PUT: RequestHandler = async ({ params, request, locals }) => {
@@ -17,22 +18,51 @@ export const PUT: RequestHandler = async ({ params, request, locals }) => {
 		return Response.json({ error: '儲存設定不存在' }, { status: 404 });
 	}
 
-	const { name, isDefault, config } = await request.json();
+	const { name, isDefault, config, provider } = await request.json();
 
 	const updateData: Record<string, unknown> = {};
+	const nextProvider = provider ?? existing.provider;
+	const switchingDrive =
+		nextProvider !== existing.provider &&
+		(nextProvider === 'gdrive' || existing.provider === 'gdrive');
+	if (switchingDrive) {
+		if (!['s3', 'r2', 'gdrive'].includes(nextProvider)) {
+			return Response.json({ error: '不支援的儲存提供者' }, { status: 400 });
+		}
+		updateData.provider = nextProvider;
+	}
 
 	if (name !== undefined) updateData.name = name;
 
-	if (config !== undefined) {
+	if (config !== undefined || switchingDrive) {
 		// Merge config: preserve existing secrets if not provided
 		const existingConfig = existing.config as Record<string, string>;
-		const newConfig = { ...existingConfig };
+		const newConfig: Record<string, string> = switchingDrive ? {} : { ...existingConfig };
 
-		for (const [key, value] of Object.entries(config as Record<string, string>)) {
+		for (const [key, value] of Object.entries((config ?? {}) as Record<string, string>)) {
 			// Skip masked values
-			if (value && !value.startsWith('***') && value !== '********') {
+			if (typeof value === 'string' && value && !value.startsWith('***') && value !== '********') {
 				newConfig[key] = value;
 			}
+		}
+		if (
+			nextProvider === 'gdrive' &&
+			!['clientId', 'clientSecret', 'folderId'].every((key) => newConfig[key]?.trim())
+		) {
+			return Response.json(
+				{ error: '缺少 Google Drive 用戶端 ID、用戶端密鑰或資料夾 ID' },
+				{ status: 400 }
+			);
+		}
+		if (
+			switchingDrive &&
+			nextProvider !== 'gdrive' &&
+			(!newConfig.bucket ||
+				!newConfig.accessKeyId ||
+				!newConfig.secretAccessKey ||
+				(nextProvider === 'r2' && !newConfig.endpoint))
+		) {
+			return Response.json({ error: '缺少 S3/R2 必要設定' }, { status: 400 });
 		}
 		updateData.config = newConfig;
 	}
@@ -51,6 +81,9 @@ export const PUT: RequestHandler = async ({ params, request, locals }) => {
 		.where(eq(storageConfigs.id, params.id!))
 		.returning();
 
+	if (updated?.provider === 'gdrive') {
+		updated.config = maskStorageConfig(updated.config as Record<string, string>);
+	}
 	return Response.json({ config: updated });
 };
 
